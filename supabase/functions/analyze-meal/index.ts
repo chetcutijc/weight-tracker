@@ -72,7 +72,7 @@ Deno.serve(async (req) => {
   const allowed = (Deno.env.get("ALLOWED_EMAILS") ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (allowed.length && !allowed.includes((user.email ?? "").toLowerCase())) return json({ error: "Not allowed" }, 403);
 
-  const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
+  const apiKey = (Deno.env.get("ANTHROPIC_API_KEY") ?? "").trim().replace(/^["']|["']$/g, "");
   if (!apiKey) return json({ error: "ANTHROPIC_API_KEY secret is not set" }, 500);
 
   let body: { image_base64?: string; media_type?: string; hint?: string; description?: string };
