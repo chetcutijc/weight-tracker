@@ -97,9 +97,9 @@ Deno.serve(async (req) => {
     headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
       model: MODEL,
-      max_tokens: 1500,
+      max_tokens: 3000,
       tools: [TOOL],
-      tool_choice: { type: "tool", name: "log_meal" },
+      system: "Always answer by calling the log_meal tool exactly once. Never reply with plain text.",
       messages: [{
         role: "user",
         content,
@@ -113,9 +113,14 @@ Deno.serve(async (req) => {
   }
   const out = await r.json();
   const call = (out.content ?? []).find((c: { type: string }) => c.type === "tool_use");
-  if (!call) return json({ error: "No structured result" }, 502);
-
-  const res = call.input;
+  let res = call?.input;
+  if (!res) {
+    // Fallback: the model answered in text; try to pull a JSON object out of it.
+    const txt = (out.content ?? []).filter((c: { type: string }) => c.type === "text").map((c: { text: string }) => c.text).join("\n");
+    const m = txt.match(/\{[\s\S]*\}/);
+    try { res = m ? JSON.parse(m[0]) : null; } catch { res = null; }
+    if (!res) { console.error("No structured result", txt.slice(0, 500)); return json({ error: "No structured result" }, 502); }
+  }
   const sum = (k: string) => Math.round((res.items ?? []).reduce((a: number, i: Record<string, number>) => a + (Number(i[k]) || 0), 0) * 10) / 10;
   res.totals = {
     calories: Math.round(sum("calories")),
