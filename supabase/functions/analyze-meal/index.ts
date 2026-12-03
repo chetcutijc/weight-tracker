@@ -1,4 +1,4 @@
-// analyze-meal: takes a meal photo, returns an itemised calorie/macro estimate from Claude.
+// analyze-meal: takes a meal photo OR a typed description, returns an itemised calorie/macro estimate from Claude.
 // Secrets: ANTHROPIC_API_KEY (required), ALLOWED_EMAILS (optional, comma-separated), MEAL_MODEL (optional)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -20,7 +20,7 @@ const TOOL = {
   input_schema: {
     type: "object",
     properties: {
-      is_food: { type: "boolean", description: "False if the photo does not show food or drink." },
+      is_food: { type: "boolean", description: "False if the photo/description is not food or drink." },
       name: { type: "string", description: "Short name for the whole meal, e.g. 'Chicken Caesar salad'." },
       items: {
         type: "array",
@@ -52,6 +52,14 @@ const PROMPT = `Identify this meal and estimate its nutrition.
 - Confidence: "high" only for packaged/simple foods with clear portions; "low" if the portion or ingredients are hard to see.
 - The user is in Malta; local dishes (pastizzi, ftira, ħobż biż-żejt, rabbit stew, timpana) are plausible.`;
 
+const TEXT_PROMPT = `Estimate the nutrition of this meal from the user's description.
+- Split it into distinct components; use the quantities and brands the user gives exactly.
+- Where no quantity is given, assume one typical adult portion and say so in "portion".
+- Use standard nutrition values (USDA-style; brand labels if a brand is named) for calories and macros.
+- Count cooking oil/butter only if mentioned or clearly implied (e.g. "fried").
+- Confidence: "high" when quantities are given (grams, counts, packaged items); "low" for vague descriptions.
+- The user is in Malta; local dishes (pastizzi, ftira, ħobż biż-żejt, rabbit stew, timpana) are plausible.`;
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
@@ -67,14 +75,22 @@ Deno.serve(async (req) => {
   const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
   if (!apiKey) return json({ error: "ANTHROPIC_API_KEY secret is not set" }, 500);
 
-  let body: { image_base64?: string; media_type?: string; hint?: string };
+  let body: { image_base64?: string; media_type?: string; hint?: string; description?: string };
   try { body = await req.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
-  const { image_base64, media_type = "image/jpeg", hint } = body;
-  if (!image_base64 || typeof image_base64 !== "string") return json({ error: "image_base64 required" }, 400);
-  if (image_base64.length > MAX_B64) return json({ error: "Image too large" }, 413);
-  if (!["image/jpeg", "image/png", "image/webp"].includes(media_type)) return json({ error: "Unsupported image type" }, 400);
+  const { image_base64, media_type = "image/jpeg", hint, description } = body;
 
-  const text = hint ? `${PROMPT}\n\nUser's note about this meal (trust it over the photo): ${String(hint).slice(0, 500)}` : PROMPT;
+  let content: unknown[];
+  if (image_base64) {
+    if (typeof image_base64 !== "string") return json({ error: "image_base64 must be a string" }, 400);
+    if (image_base64.length > MAX_B64) return json({ error: "Image too large" }, 413);
+    if (!["image/jpeg", "image/png", "image/webp"].includes(media_type)) return json({ error: "Unsupported image type" }, 400);
+    const text = hint ? `${PROMPT}\n\nUser's note about this meal (trust it over the photo): ${String(hint).slice(0, 500)}` : PROMPT;
+    content = [{ type: "image", source: { type: "base64", media_type, data: image_base64 } }, { type: "text", text }];
+  } else if (typeof description === "string" && description.trim()) {
+    content = [{ type: "text", text: `${TEXT_PROMPT}\n\nMeal: ${description.trim().slice(0, 1000)}` }];
+  } else {
+    return json({ error: "Send image_base64 or description" }, 400);
+  }
 
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -86,10 +102,7 @@ Deno.serve(async (req) => {
       tool_choice: { type: "tool", name: "log_meal" },
       messages: [{
         role: "user",
-        content: [
-          { type: "image", source: { type: "base64", media_type, data: image_base64 } },
-          { type: "text", text },
-        ],
+        content,
       }],
     }),
   });

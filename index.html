@@ -165,7 +165,7 @@ table.t td.r, table.t th.r { text-align: right; }
         <div class="row" style="margin-bottom:10px">
           <label class="btn primary btn-big grow" for="photo-in">📷 Camera</label>
           <label class="btn btn-big grow" for="library-in">🖼 Library</label>
-          <button class="btn-big" style="width:auto" id="manual-btn" aria-label="Add meal manually">＋</button>
+          <button class="btn-big grow" id="manual-btn" aria-label="Type a meal">✍️ Type</button>
         </div>
         <input id="photo-in" type="file" accept="image/*" capture="environment" hidden>
         <input id="library-in" type="file" accept="image/*" hidden>
@@ -277,13 +277,19 @@ table.t td.r, table.t th.r { text-align: right; }
       <button class="ghost" id="sheet-close" aria-label="Close">✕</button>
     </div>
     <img class="preview" id="m-preview" alt="" hidden>
-    <div id="m-status" class="center" style="padding:14px 0" hidden><span class="spinner"></span> <span class="muted">Identifying meal…</span></div>
+    <div id="m-status" class="center" style="padding:14px 0" hidden><span class="spinner"></span> <span class="muted" id="m-status-text">Identifying meal…</span></div>
     <div id="m-ai" hidden>
       <div class="row" style="margin-top:10px;justify-content:space-between">
         <span class="pill" id="m-conf"></span><span class="small muted" id="m-model"></span>
       </div>
       <ul class="items" id="m-items"></ul>
       <div class="insight" id="m-notes"></div>
+    </div>
+    <div id="m-desc-row" hidden>
+      <label class="f" for="m-desc">Describe what you ate</label>
+      <textarea id="m-desc" rows="2" placeholder="e.g. 2 eggs scrambled in butter, 1 slice sourdough, flat white with whole milk"></textarea>
+      <button class="primary" id="m-lookup" style="margin-top:8px;width:100%">🔍 Look up calories &amp; macros</button>
+      <div class="small muted" style="margin-top:4px">Quantities (grams, counts, brands) make the estimate much more accurate.</div>
     </div>
     <label class="f" for="m-name">Meal</label>
     <input id="m-name" placeholder="e.g. Chicken wrap">
@@ -637,6 +643,7 @@ function openSheet({ meal = null, photo = false } = {}) {
   M.editing = meal; M.ai = null; $("m-err").textContent = "";
   $("sheet-title").textContent = meal ? "Edit meal" : "Log meal";
   $("m-ai").hidden = true; $("m-status").hidden = true; $("m-hint-row").hidden = !photo; $("m-hint").value = "";
+  $("m-desc-row").hidden = photo || !!meal?.photo_path; $("m-desc").value = "";
   const img = $("m-preview");
   if (meal) {
     setFields({ name: meal.name, type: meal.meal_type, when: meal.eaten_at, kcal: meal.calories, p: meal.protein_g ?? "", c: meal.carbs_g ?? "", f: meal.fat_g ?? "" });
@@ -686,19 +693,20 @@ async function shrink(file) {
   return { blob, b64 };
 }
 
-async function analyze(hint) {
+async function analyze(hint, description) {
+  $("m-status-text").textContent = description ? "Looking up nutrition…" : "Identifying meal…";
   $("m-status").hidden = false; $("m-ai").hidden = true; $("m-err").textContent = ""; $("m-save").disabled = true;
   try {
-    const { data, error } = await sb.functions.invoke("analyze-meal", { body: { image_base64: M.b64, media_type: "image/jpeg", hint: hint || undefined } });
+    const { data, error } = await sb.functions.invoke("analyze-meal", { body: description ? { description } : { image_base64: M.b64, media_type: "image/jpeg", hint: hint || undefined } });
     if (error) {
       let msg = error.message;
       try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch {}
       throw new Error(msg);
     }
-    if (data.is_food === false) { $("m-err").textContent = "That doesn't look like food. You can still enter it manually."; return; }
+    if (data.is_food === false) { $("m-err").textContent = description ? "That doesn't read as food. Try rewording it." : "That doesn't look like food. You can still enter it manually."; return; }
     M.ai = data; showAi(data);
     const t = data.totals ?? {};
-    $("m-name").value = data.name ?? ""; $("m-kcal").value = t.calories ?? ""; $("m-p").value = t.protein_g ?? ""; $("m-c").value = t.carbs_g ?? ""; $("m-f").value = t.fat_g ?? "";
+    if (!description || !$("m-name").value.trim()) $("m-name").value = data.name ?? ""; $("m-kcal").value = t.calories ?? ""; $("m-p").value = t.protein_g ?? ""; $("m-c").value = t.carbs_g ?? ""; $("m-f").value = t.fat_g ?? "";
   } catch (e) {
     $("m-err").textContent = "Couldn't identify the meal: " + e.message + ". Enter it manually or try again.";
   } finally { $("m-status").hidden = true; $("m-save").disabled = false; }
@@ -720,6 +728,11 @@ async function onPhoto(e) {
 $("photo-in").onchange = onPhoto;
 $("library-in").onchange = onPhoto;
 $("m-redo").onclick = () => M.b64 && analyze($("m-hint").value.trim());
+$("m-lookup").onclick = () => {
+  const d = $("m-desc").value.trim();
+  if (!d) { $("m-err").textContent = "Type what you ate first."; return; }
+  analyze(null, d);
+};
 
 $("m-save").onclick = async () => {
   const name = $("m-name").value.trim(), kcal = num($("m-kcal").value);
@@ -731,6 +744,7 @@ $("m-save").onclick = async () => {
       eaten_at: new Date($("m-when").value || Date.now()).toISOString(),
       protein_g: num($("m-p").value), carbs_g: num($("m-c").value), fat_g: num($("m-f").value),
     };
+    if (M.ai) { row.ai_estimate = M.ai; row.items = M.ai.items ?? []; row.confidence = M.ai.confidence ?? null; }
     if (M.editing) {
       const { error } = await sb.from("wt_meals").update(row).eq("id", M.editing.id);
       if (error) throw error;
@@ -741,7 +755,6 @@ $("m-save").onclick = async () => {
         if (up.error) throw up.error;
         row.photo_path = path;
       }
-      if (M.ai) { row.ai_estimate = M.ai; row.items = M.ai.items ?? []; row.confidence = M.ai.confidence ?? null; }
       const { error } = await sb.from("wt_meals").insert({ ...row, user_id: S.user.id });
       if (error) throw error;
     }
