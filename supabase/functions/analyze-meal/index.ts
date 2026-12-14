@@ -1,4 +1,4 @@
-// analyze-meal: takes a meal photo OR a typed description, returns an itemised calorie/macro estimate from Claude.
+// analyze-meal: meal photo, typed description (Claude) or barcode (Open Food Facts) → calorie/macro estimate.
 // Secrets: ANTHROPIC_API_KEY (required), ALLOWED_EMAILS (optional, comma-separated), MEAL_MODEL (optional)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -60,6 +60,37 @@ const TEXT_PROMPT = `Estimate the nutrition of this meal from the user's descrip
 - Confidence: "high" when quantities are given (grams, counts, packaged items); "low" for vague descriptions.
 - The user is in Malta; local dishes (pastizzi, ftira, ħobż biż-żejt, rabbit stew, timpana) are plausible.`;
 
+const OFF_FIELDS = "code,product_name,product_name_en,generic_name,brands,quantity,serving_size,serving_quantity,nutriments,image_front_small_url";
+const n = (v: unknown) => (v === undefined || v === null || v === "" || isNaN(Number(v)) ? null : Number(v));
+
+async function lookupBarcode(code: string) {
+  const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=${OFF_FIELDS}`, {
+    headers: { "User-Agent": "JC-WeightTracker/1.0 (personal nutrition log)" },
+  });
+  if (r.status === 404) return { found: false, code };
+  if (!r.ok) return { found: false, code, error: `Open Food Facts error ${r.status}` };
+  const d = await r.json();
+  const p = d?.product;
+  if (d?.status !== 1 || !p) return { found: false, code };
+  const nu = p.nutriments ?? {};
+  let kcal = n(nu["energy-kcal_100g"]);
+  if (kcal === null && n(nu["energy_100g"]) !== null) kcal = Math.round(n(nu["energy_100g"])! / 4.184); // kJ → kcal
+  const per100 = { kcal, protein_g: n(nu.proteins_100g), carbs_g: n(nu.carbohydrates_100g), fat_g: n(nu.fat_100g) };
+  return {
+    found: true,
+    code,
+    name: p.product_name_en || p.product_name || p.generic_name || `Product ${code}`,
+    brand: (p.brands ?? "").split(",")[0].trim() || null,
+    package: p.quantity || null,
+    serving_label: p.serving_size || null,
+    serving_g: n(p.serving_quantity),
+    per100,
+    has_nutrition: kcal !== null,
+    image: p.image_front_small_url || null,
+    source: "openfoodfacts",
+  };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
@@ -72,12 +103,19 @@ Deno.serve(async (req) => {
   const allowed = (Deno.env.get("ALLOWED_EMAILS") ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (allowed.length && !allowed.includes((user.email ?? "").toLowerCase())) return json({ error: "Not allowed" }, 403);
 
+  let body: { image_base64?: string; media_type?: string; hint?: string; description?: string; barcode?: string };
+  try { body = await req.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
+  const { image_base64, media_type = "image/jpeg", hint, description, barcode } = body;
+
+  // Barcode: look the product up in Open Food Facts (free, no key). No AI call.
+  if (barcode !== undefined) {
+    const code = String(barcode).replace(/\D/g, "");
+    if (code.length < 6 || code.length > 14) return json({ error: "Barcode should be 8–13 digits" }, 400);
+    return json(await lookupBarcode(code));
+  }
+
   const apiKey = (Deno.env.get("ANTHROPIC_API_KEY") ?? "").trim().replace(/^["']|["']$/g, "");
   if (!apiKey) return json({ error: "ANTHROPIC_API_KEY secret is not set" }, 500);
-
-  let body: { image_base64?: string; media_type?: string; hint?: string; description?: string };
-  try { body = await req.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
-  const { image_base64, media_type = "image/jpeg", hint, description } = body;
 
   let content: unknown[];
   if (image_base64) {

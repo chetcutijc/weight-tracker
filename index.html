@@ -91,6 +91,12 @@ nav.tabs button.on { color: var(--accent); }
 .sheet { background: var(--surface); width: 100%; max-width: 640px; max-height: 92vh; overflow: auto;
   border-radius: 18px 18px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
 .sheet img.preview { width: 100%; max-height: 260px; object-fit: cover; border-radius: 12px; display: block; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (min-width: 640px) { .grid2 { grid-template-columns: repeat(4, 1fr); } }
+#scan-view { width: 100%; min-height: 200px; border-radius: 12px; overflow: hidden; background: #000; }
+#scan-view video { width: 100% !important; object-fit: cover; }
+.prod { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+.prod img { width: 56px; height: 56px; object-fit: contain; background: #fff; border-radius: 8px; flex: none; }
 .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .items { font-size: 13px; margin: 8px 0 0; padding: 0; list-style: none; }
 .items li { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px dashed var(--border); }
@@ -163,10 +169,11 @@ table.t td.r, table.t th.r { text-align: right; }
       </div>
 
       <div class="card">
-        <div class="row" style="margin-bottom:10px">
-          <label class="btn primary btn-big grow" for="photo-in">📷 Camera</label>
-          <label class="btn btn-big grow" for="library-in">🖼 Library</label>
-          <button class="btn-big grow" id="manual-btn" aria-label="Type a meal">✍️ Type</button>
+        <div class="grid2" style="margin-bottom:10px">
+          <label class="btn primary btn-big" for="photo-in">📷 Camera</label>
+          <label class="btn btn-big" for="library-in">🖼 Library</label>
+          <button class="btn-big" id="manual-btn" aria-label="Type a meal">✍️ Type</button>
+          <button class="btn-big" id="barcode-btn" aria-label="Scan a barcode">▥ Barcode</button>
         </div>
         <input id="photo-in" type="file" accept="image/*" capture="environment" hidden>
         <input id="library-in" type="file" accept="image/*" hidden>
@@ -285,6 +292,24 @@ table.t td.r, table.t th.r { text-align: right; }
       </div>
       <ul class="items" id="m-items"></ul>
       <div class="insight" id="m-notes"></div>
+    </div>
+    <div id="m-scan-row" hidden>
+      <div id="scan-view"></div>
+      <div class="small muted" id="scan-msg" style="margin-top:6px">Point the camera at the barcode.</div>
+      <div class="row" style="margin-top:8px">
+        <input class="grow" id="m-code" inputmode="numeric" pattern="[0-9]*" placeholder="…or type the barcode number">
+        <button id="m-code-go">Look up</button>
+      </div>
+      <div id="m-prod" hidden>
+        <div class="prod"><img id="m-prod-img" alt="" hidden><div style="min-width:0">
+          <div style="font-weight:600" id="m-prod-name"></div>
+          <div class="small muted" id="m-prod-meta"></div>
+        </div></div>
+        <div class="row" style="margin-top:8px">
+          <div class="grow"><label class="f" for="m-amt">How much did you have?</label><input id="m-amt" type="number" inputmode="decimal" step="any" min="0"></div>
+          <div><label class="f" for="m-unit">&nbsp;</label><select id="m-unit"><option value="g">g / ml</option><option value="serving">servings</option></select></div>
+        </div>
+      </div>
     </div>
     <div id="m-desc-row" hidden>
       <label class="f" for="m-desc">Describe what you ate</label>
@@ -640,11 +665,12 @@ function setFields({ name = "", type, when = new Date(), kcal = "", p = "", c = 
   $("m-name").value = name; $("m-type").value = type ?? defaultType(new Date(when)); $("m-when").value = localInput(when);
   $("m-kcal").value = kcal; $("m-p").value = p; $("m-c").value = c; $("m-f").value = f;
 }
-function openSheet({ meal = null, photo = false } = {}) {
+function openSheet({ meal = null, photo = false, scan = false } = {}) {
+  stopScanner(); $("m-scan-row").hidden = !scan; $("m-prod").hidden = true; $("m-code").value = ""; B.product = null;
   M.editing = meal; M.ai = null; $("m-err").textContent = "";
   $("sheet-title").textContent = meal ? "Edit meal" : "Log meal";
   $("m-ai").hidden = true; $("m-status").hidden = true; $("m-hint-row").hidden = !photo; $("m-hint").value = "";
-  $("m-desc-row").hidden = photo || !!meal?.photo_path; $("m-desc").value = "";
+  $("m-desc-row").hidden = photo || scan || !!meal?.photo_path; $("m-desc").value = "";
   const img = $("m-preview");
   if (meal) {
     setFields({ name: meal.name, type: meal.meal_type, when: meal.eaten_at, kcal: meal.calories, p: meal.protein_g ?? "", c: meal.carbs_g ?? "", f: meal.fat_g ?? "" });
@@ -666,16 +692,98 @@ function ensureDeleteBtn(show) {
   if (!b) { b = document.createElement("button"); b.id = "m-del"; b.className = "btn-big"; b.style.marginTop = "8px"; b.style.color = "var(--bad)"; b.textContent = "Delete meal"; $("m-save").after(b); b.onclick = deleteMeal; }
   b.hidden = !show;
 }
-function closeSheet() { $("sheet-bg").classList.remove("on"); M.blob = M.b64 = M.ai = M.editing = null; $("photo-in").value = ""; $("library-in").value = ""; }
+function closeSheet() { stopScanner(); $("sheet-bg").classList.remove("on"); M.blob = M.b64 = M.ai = M.editing = null; $("photo-in").value = ""; $("library-in").value = ""; }
 $("sheet-close").onclick = closeSheet;
 $("sheet-bg").onclick = (e) => e.target === $("sheet-bg") && closeSheet();
 $("manual-btn").onclick = () => { M.blob = null; openSheet(); };
+
+// ---- Barcode ----
+const B = { scanner: null, product: null, lib: null };
+function loadScannerLib() {
+  return B.lib ??= new Promise((res, rej) => {
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js";
+    sc.onload = res; sc.onerror = () => { B.lib = null; rej(new Error("Couldn't load the scanner")); };
+    document.head.appendChild(sc);
+  });
+}
+async function startScanner() {
+  $("scan-view").hidden = false; $("scan-msg").textContent = "Starting camera…";
+  try {
+    await loadScannerLib();
+    const F = window.Html5QrcodeSupportedFormats;
+    B.scanner = new window.Html5Qrcode("scan-view", {
+      formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E],
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true }, verbose: false,
+    });
+    await B.scanner.start({ facingMode: "environment" }, { fps: 12, qrbox: (w) => ({ width: Math.min(300, w * 0.85), height: 130 }) },
+      (text) => { stopScanner(); $("m-code").value = text; lookupCode(text); }, () => {});
+    $("scan-msg").textContent = "Point the camera at the barcode.";
+  } catch (e) {
+    stopScanner(); $("scan-view").hidden = true;
+    $("scan-msg").textContent = "Camera unavailable (" + (e?.message || e) + "). Type the number below instead.";
+  }
+}
+function stopScanner() {
+  const s = B.scanner; B.scanner = null;
+  $("scan-view").hidden = true;
+  if (s) { try { s.stop().then(() => s.clear()).catch(() => {}); } catch {} }
+}
+$("barcode-btn").onclick = () => { M.blob = null; openSheet({ scan: true }); startScanner(); };
+$("m-code-go").onclick = () => { stopScanner(); lookupCode($("m-code").value); };
+$("m-code").onkeydown = (e) => e.key === "Enter" && $("m-code-go").click();
+
+// grams eaten → totals; exported shape mirrors the AI result so saving works unchanged
+function portionTotals(prod, amount, unit) {
+  const g = unit === "serving" ? amount * (prod.serving_g || 0) : amount;
+  const k = g / 100, r = (v, d = 1) => (v == null ? null : Math.round(v * k * 10 ** d) / 10 ** d);
+  return { grams: g, calories: r(prod.per100.kcal, 0), protein_g: r(prod.per100.protein_g), carbs_g: r(prod.per100.carbs_g), fat_g: r(prod.per100.fat_g) };
+}
+window.__portionTotals = portionTotals; // for testing
+function applyPortion() {
+  const p = B.product; if (!p) return;
+  const amt = num($("m-amt").value), unit = $("m-unit").value;
+  if (amt == null) return;
+  const t = portionTotals(p, amt, unit);
+  $("m-kcal").value = t.calories ?? ""; $("m-p").value = t.protein_g ?? ""; $("m-c").value = t.carbs_g ?? ""; $("m-f").value = t.fat_g ?? "";
+  const portion = unit === "serving" ? `${amt} serving${amt === 1 ? "" : "s"}${p.serving_label ? ` (${p.serving_label})` : ""}` : `${amt} g/ml`;
+  M.ai = { source: "openfoodfacts", code: p.code, name: $("m-name").value, confidence: "high", notes: "Label values from Open Food Facts (crowd-sourced); check against the pack if it looks off.",
+    per100: p.per100, items: [{ name: p.name, portion, grams: Math.round(t.grams), calories: t.calories ?? 0, protein_g: t.protein_g ?? 0, carbs_g: t.carbs_g ?? 0, fat_g: t.fat_g ?? 0 }] };
+}
+$("m-amt").oninput = applyPortion;
+$("m-unit").onchange = applyPortion;
+
+async function lookupCode(raw) {
+  const code = String(raw || "").replace(/\D/g, "");
+  if (code.length < 8) { $("m-err").textContent = "Barcodes are usually 8 or 13 digits."; return; }
+  $("m-err").textContent = ""; $("m-status-text").textContent = "Looking up barcode…"; $("m-status").hidden = false; $("m-prod").hidden = true;
+  try {
+    const { data, error } = await sb.functions.invoke("analyze-meal", { body: { barcode: code } });
+    if (error) { let msg = error.message; try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch {} throw new Error(msg); }
+    if (!data.found) { $("m-err").textContent = `Product ${code} isn't in Open Food Facts. Use ✍️ Type or 📷 Camera on the nutrition label instead.`; return; }
+    B.product = data;
+    $("m-prod").hidden = false;
+    $("m-prod-name").textContent = [data.brand, data.name].filter(Boolean).join(" · ");
+    const per = data.per100;
+    $("m-prod-meta").textContent = data.has_nutrition
+      ? `Per 100 g/ml: ${Math.round(per.kcal)} kcal · P ${per.protein_g ?? "?"} · C ${per.carbs_g ?? "?"} · F ${per.fat_g ?? "?"}${data.serving_label ? ` · serving ${data.serving_label}` : ""}`
+      : "Found, but it has no nutrition data. Enter the values from the pack.";
+    const img = $("m-prod-img"); img.hidden = !data.image; if (data.image) img.src = data.image;
+    $("m-name").value = data.brand && !data.name.toLowerCase().includes(data.brand.toLowerCase()) ? `${data.brand} ${data.name}` : data.name;
+    const hasServing = !!data.serving_g;
+    $("m-unit").querySelector('[value="serving"]').disabled = !hasServing;
+    $("m-unit").value = hasServing ? "serving" : "g";
+    $("m-amt").value = hasServing ? 1 : 100;
+    if (data.has_nutrition) applyPortion();
+  } catch (e) { $("m-err").textContent = "Barcode lookup failed: " + e.message; }
+  finally { $("m-status").hidden = true; }
+}
 
 function showAi(ai) {
   $("m-ai").hidden = false;
   $("m-conf").className = "pill " + (ai.confidence ?? "");
   $("m-conf").textContent = `${ai.confidence ?? "?"} confidence`;
-  $("m-model").textContent = ai.model ? `AI estimate · ${ai.model}` : "AI estimate";
+  $("m-model").textContent = ai.source === "openfoodfacts" ? `Open Food Facts · ${ai.code ?? ""}` : ai.model ? `AI estimate · ${ai.model}` : "AI estimate";
   $("m-items").innerHTML = (ai.items ?? []).map((i) => `<li><span>${esc(i.name)} <span class="muted">· ${esc(i.portion)} (~${Math.round(i.grams)} g)</span></span><span>${Math.round(i.calories)} kcal</span></li>`).join("");
   $("m-notes").textContent = ai.notes || ""; $("m-notes").hidden = !ai.notes;
 }
