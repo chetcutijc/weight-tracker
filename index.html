@@ -415,7 +415,7 @@ async function auth(kind) {
 }
 $("au-in").onclick = () => auth("in");
 $("au-up").onclick = () => auth("up");
-$("au-pass").onkeydown = (e) => e.key === "Enter" && auth("in");
+$("au-pass").onkeydown = (e) => { if (e.key === "Enter") auth("in"); };
 $("signout").onclick = () => sb.auth.signOut();
 
 // ---- Data ----
@@ -698,7 +698,7 @@ function ensureDeleteBtn(show) {
 }
 function closeSheet() { stopScanner(); $("sheet-bg").classList.remove("on"); M.blob = M.b64 = M.ai = M.editing = null; $("photo-in").value = ""; $("library-in").value = ""; }
 $("sheet-close").onclick = closeSheet;
-$("sheet-bg").onclick = (e) => e.target === $("sheet-bg") && closeSheet();
+$("sheet-bg").onclick = (e) => { if (e.target === $("sheet-bg")) closeSheet(); };
 $("manual-btn").onclick = () => { M.blob = null; openSheet(); };
 
 // ---- Barcode ----
@@ -784,7 +784,7 @@ $("scan-photo-in").onchange = async (e) => {
 };
 $("barcode-btn").onclick = () => { M.blob = null; openSheet({ scan: true }); startScanner(); };
 $("m-code-go").onclick = () => { stopScanner(); lookupCode($("m-code").value); };
-$("m-code").onkeydown = (e) => e.key === "Enter" && $("m-code-go").click();
+$("m-code").onkeydown = (e) => { if (e.key === "Enter") $("m-code-go").click(); };
 
 // grams eaten → totals; exported shape mirrors the AI result so saving works unchanged
 function portionTotals(prod, amount, unit) {
@@ -889,7 +889,7 @@ async function onPhoto(e) {
 }
 $("photo-in").onchange = onPhoto;
 $("library-in").onchange = onPhoto;
-$("m-redo").onclick = () => M.b64 && analyze($("m-hint").value.trim());
+$("m-redo").onclick = () => { if (M.b64) analyze($("m-hint").value.trim()); };
 $("m-lookup").onclick = () => {
   const d = $("m-desc").value.trim();
   if (!d) { $("m-err").textContent = "Type what you ate first."; return; }
