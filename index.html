@@ -94,7 +94,9 @@ nav.tabs button.on { color: var(--accent); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 @media (min-width: 640px) { .grid2 { grid-template-columns: repeat(4, 1fr); } }
 #scan-view { width: 100%; min-height: 200px; border-radius: 12px; overflow: hidden; background: #000; }
-#scan-view video { width: 100% !important; object-fit: cover; }
+#scan-view { position: relative; aspect-ratio: 4 / 3; min-height: 0; }
+#scan-view video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-guide { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; background: #ff3b30; box-shadow: 0 0 8px #ff3b30; opacity: .85; }
 .prod { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
 .prod img { width: 56px; height: 56px; object-fit: contain; background: #fff; border-radius: 8px; flex: none; }
 .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
@@ -296,6 +298,8 @@ table.t td.r, table.t th.r { text-align: right; }
     <div id="m-scan-row" hidden>
       <div id="scan-view"></div>
       <div class="small muted" id="scan-msg" style="margin-top:6px">Point the camera at the barcode.</div>
+      <label class="btn btn-big" for="scan-photo-in" style="margin-top:8px">📸 Snap a photo of the barcode instead</label>
+      <input id="scan-photo-in" type="file" accept="image/*" capture="environment" hidden>
       <div class="row" style="margin-top:8px">
         <input class="grow" id="m-code" inputmode="numeric" pattern="[0-9]*" placeholder="…or type the barcode number">
         <button id="m-code-go">Look up</button>
@@ -698,37 +702,86 @@ $("sheet-bg").onclick = (e) => e.target === $("sheet-bg") && closeSheet();
 $("manual-btn").onclick = () => { M.blob = null; openSheet(); };
 
 // ---- Barcode ----
-const B = { scanner: null, product: null, lib: null };
-function loadScannerLib() {
-  return B.lib ??= new Promise((res, rej) => {
-    const sc = document.createElement("script");
-    sc.src = "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js";
-    sc.onload = res; sc.onerror = () => { B.lib = null; rej(new Error("Couldn't load the scanner")); };
-    document.head.appendChild(sc);
-  });
+// Decoder: native BarcodeDetector where the browser has one (Android Chrome), otherwise
+// ZXing compiled to WebAssembly (the "barcode-detector" polyfill) — far better than JS decoders on iPhone.
+const B = { stream: null, timer: null, detector: null, product: null, busy: false };
+const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128"];
+const DETECTOR_URLS = [
+  "https://cdn.jsdelivr.net/npm/barcode-detector@2/pure/+esm",
+  "https://esm.sh/barcode-detector@2/pure",
+];
+async function getDetector() {
+  if (B.detector) return B.detector;
+  if ("BarcodeDetector" in window) {
+    try {
+      const ok = await window.BarcodeDetector.getSupportedFormats();
+      if (ok.includes("ean_13")) return (B.detector = new window.BarcodeDetector({ formats: FORMATS.filter((f) => ok.includes(f)) }));
+    } catch {}
+  }
+  let lastErr;
+  for (const url of DETECTOR_URLS) {
+    try { const mod = await import(url); return (B.detector = new mod.BarcodeDetector({ formats: FORMATS })); }
+    catch (e) { lastErr = e; }
+  }
+  throw new Error("couldn't load the barcode reader" + (lastErr ? `: ${lastErr.message}` : ""));
+}
+function gotCode(code) {
+  stopScanner();
+  if (navigator.vibrate) navigator.vibrate(60);
+  $("m-code").value = code; lookupCode(code);
 }
 async function startScanner() {
-  $("scan-view").hidden = false; $("scan-msg").textContent = "Starting camera…";
+  const view = $("scan-view");
+  view.hidden = false; view.innerHTML = ""; $("scan-msg").textContent = "Starting camera…";
   try {
-    await loadScannerLib();
-    const F = window.Html5QrcodeSupportedFormats;
-    B.scanner = new window.Html5Qrcode("scan-view", {
-      formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E],
-      experimentalFeatures: { useBarCodeDetectorIfSupported: true }, verbose: false,
-    });
-    await B.scanner.start({ facingMode: "environment" }, { fps: 12, qrbox: (w) => ({ width: Math.min(300, w * 0.85), height: 130 }) },
-      (text) => { stopScanner(); $("m-code").value = text; lookupCode(text); }, () => {});
-    $("scan-msg").textContent = "Point the camera at the barcode.";
+    const [detector, stream] = await Promise.all([
+      getDetector(),
+      navigator.mediaDevices.getUserMedia({ audio: false, video: {
+        facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 },
+        advanced: [{ focusMode: "continuous" }],
+      } }),
+    ]);
+    if ($("m-scan-row").hidden) { stream.getTracks().forEach((t) => t.stop()); return; } // sheet closed meanwhile
+    B.stream = stream;
+    const v = document.createElement("video");
+    v.setAttribute("playsinline", ""); v.muted = true; v.autoplay = true; v.srcObject = stream;
+    view.appendChild(v);
+    const guide = document.createElement("div"); guide.className = "scan-guide"; view.appendChild(guide);
+    await v.play();
+    $("scan-msg").textContent = "Hold the barcode flat, filling the width, about 15 cm away.";
+    const tick = async () => {
+      if (!B.stream) return;
+      if (!B.busy && v.readyState >= 2) {
+        B.busy = true;
+        try { const hits = await detector.detect(v); if (hits?.length) return gotCode(hits[0].rawValue); } catch {}
+        finally { B.busy = false; }
+      }
+      B.timer = setTimeout(tick, 120);
+    };
+    tick();
   } catch (e) {
-    stopScanner(); $("scan-view").hidden = true;
-    $("scan-msg").textContent = "Camera unavailable (" + (e?.message || e) + "). Type the number below instead.";
+    stopScanner();
+    $("scan-msg").textContent = (e?.name === "NotAllowedError" ? "Camera permission was refused." : `Camera unavailable (${e?.message || e}).`)
+      + " Use “Snap a photo” or type the number.";
   }
 }
 function stopScanner() {
-  const s = B.scanner; B.scanner = null;
-  $("scan-view").hidden = true;
-  if (s) { try { s.stop().then(() => s.clear()).catch(() => {}); } catch {} }
+  clearTimeout(B.timer); B.timer = null;
+  if (B.stream) { B.stream.getTracks().forEach((t) => t.stop()); B.stream = null; }
+  const view = $("scan-view"); view.innerHTML = ""; view.hidden = true;
 }
+// Fallback: a still photo is full-resolution and autofocused, so it decodes far more reliably.
+$("scan-photo-in").onchange = async (e) => {
+  const file = e.target.files?.[0]; e.target.value = ""; if (!file) return;
+  stopScanner(); $("m-err").textContent = ""; $("scan-msg").textContent = "Reading barcode from photo…";
+  try {
+    const detector = await getDetector();
+    const bmp = await createImageBitmap(file);
+    const hits = await detector.detect(bmp);
+    if (hits?.length) { $("scan-msg").textContent = "Got it."; gotCode(hits[0].rawValue); }
+    else $("scan-msg").textContent = "No barcode found in that photo. Try closer, flatter and well lit, or type the number.";
+  } catch (err) { $("scan-msg").textContent = "Couldn't read the photo: " + err.message; }
+};
 $("barcode-btn").onclick = () => { M.blob = null; openSheet({ scan: true }); startScanner(); };
 $("m-code-go").onclick = () => { stopScanner(); lookupCode($("m-code").value); };
 $("m-code").onkeydown = (e) => e.key === "Enter" && $("m-code-go").click();
