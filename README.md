@@ -1,5 +1,7 @@
 # Weight Tracker
 
+**Retired on 28 Dec 2026.** Weigh-ins and meals moved to the Body tab of Health Snapshot, which reads the same `wt_` tables. `index.html` is now a notice that points there; the old app is in this repo's history. The `analyze-meal` Edge Function is no longer called.
+
 Weight trend, meal-photo calorie logging and Garmin health metrics, on GitHub Pages and Supabase (in the wishlist project, with every database object prefixed `wt_`).
 
 ## What's already done
